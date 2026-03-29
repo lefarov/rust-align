@@ -9,4 +9,6 @@ name = "rust_align"
 crate-type = ["cdylib"]
 
 [dependencies]
+nalgebra = "0.34.2"
+numpy = "0.27.0"
 pyo3 = "0.27.0"
