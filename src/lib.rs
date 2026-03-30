@@ -9,8 +9,8 @@ mod rust_align {
     use nalgebra::{DMatrix, SymmetricEigen};
     use numpy::ndarray::{Array1, Array2, ShapeBuilder};
     use numpy::{
-        IntoPyArray, PyArray1, PyArray2, PyArrayDyn, PyArrayMethods, PyReadonlyArray2,
-        PyReadonlyArrayDyn,
+        IntoPyArray, PyArray1, PyArray2, PyArrayDyn, PyArrayMethods, PyReadonlyArray0,
+        PyReadonlyArray2, PyReadonlyArrayDyn,
     };
     use pyo3::{Bound, PyResult, Python, pyfunction};
     use pyo3_log;
@@ -47,6 +47,31 @@ mod rust_align {
         x *= a;
     }
 
+    fn cov(mut x: DMatrix<f64>) -> DMatrix<f64> {
+        let mean = x.row_mean();
+        for mut row in x.row_iter_mut() {
+            row -= &mean;
+        }
+        (x.transpose() * &x).unscale((x.shape().0 - 1) as f64)
+    }
+
+    #[pyfunction(name = "cov")]
+    fn cov_py<'py>(py: Python<'py>, x: PyReadonlyArray2<'py, f64>) -> Bound<'py, PyArray2<f64>> {
+        let x = x.as_array();
+        let (nrows, ncols) = (x.nrows(), x.ncols());
+        let x_mat = match x.as_slice() {
+            Some(slice) => DMatrix::from_row_slice(nrows, ncols, slice),
+            None => {
+                log::warn!("x is non-contiguous, additional copy will be made.");
+                DMatrix::from_row_slice(nrows, ncols, x.to_owned().as_slice().unwrap())
+            }
+        };
+        let cov = cov(x_mat);
+        Array2::from_shape_vec((ncols, ncols).f(), cov.as_slice().to_vec())
+            .unwrap()
+            .into_pyarray(py)
+    }
+
     #[pyfunction(name = "coveigen")]
     fn coveigen_py<'py>(
         py: Python<'py>,
@@ -54,7 +79,7 @@ mod rust_align {
     ) -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray2<f64>>)> {
         let x = x.as_array();
         let (nrows, ncols) = (x.nrows(), x.ncols());
-        let mut x_mat = match x.as_slice() {
+        let x_mat = match x.as_slice() {
             Some(slice) => DMatrix::from_row_slice(nrows, ncols, slice),
             None => {
                 log::warn!("x is non-contiguous, additional copy will be made.");
@@ -63,11 +88,7 @@ mod rust_align {
         };
 
         // compute cov
-        let mean = x_mat.column_mean();
-        for mut col in x_mat.column_iter_mut() {
-            col -= &mean;
-        }
-        let cov = (x_mat.transpose() * &x_mat).unscale((nrows - 1) as f64);
+        let cov = cov(x_mat);
 
         // compute eigenvalue decomposiion
         let eig = SymmetricEigen::try_new(cov, EIGEN_EPS, EIGEN_NITER_MULTIPLIER * ncols)
