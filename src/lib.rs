@@ -51,7 +51,7 @@ mod rust_align {
     ) -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray2<f64>>)> {
         let x = x.as_array();
         let (nrows, ncols) = (x.nrows(), x.ncols());
-        let mut x_mat = match x.as_slice() {
+        let mut x = match x.as_slice() {
             Some(slice) => DMatrix::from_row_slice(nrows, ncols, slice),
             None => {
                 log::warn!("x is non-contiguous, additional copy will be made.");
@@ -59,29 +59,37 @@ mod rust_align {
             }
         };
 
-        // compute cov (will mutate x_mat)
-        let mean = x_mat.row_mean();
-        for mut row in x_mat.row_iter_mut() {
+        // mean-center X
+        let mean = x.row_mean();
+        for mut row in x.row_iter_mut() {
             row -= &mean;
         }
-        let cov = (x_mat.transpose() * &x_mat).unscale((x_mat.shape().0 - 1) as f64);
+
+        // Computes: X.T * X / (n-1)
+        // .unscale() means divide here
+        let cov = (x.transpose() * &x).unscale((x.shape().0 - 1) as f64);
 
         // compute eigenvalue decomposiion
         let eig = SymmetricEigen::try_new(cov, EIGEN_EPS, EIGEN_NITER_MULTIPLIER * ncols)
             .ok_or_else(|| {
-                pyo3::exceptions::PyRuntimeError::new_err("eigendecomposition did not converge")
+                pyo3::exceptions::PyRuntimeError::new_err("eigendecomposition did not converge.")
             })?;
 
         // Sort eigenvalues descending and reorder eigenvector columns to match
         let mut indices: Vec<usize> = (0..ncols).collect();
         indices.sort_by(|&a, &b| eig.eigenvalues[b].partial_cmp(&eig.eigenvalues[a]).unwrap());
-        let sorted_eigenvalues: Vec<f64> = indices.iter().map(|&i| eig.eigenvalues[i]).collect();
-        let sorted_eigenvectors = nalgebra::DMatrix::from_columns(
-            &indices
-                .iter()
-                .map(|&i| eig.eigenvectors.column(i).clone_owned())
-                .collect::<Vec<_>>(),
-        );
+
+        let mut sorted_eigenvalues = vec![0.0f64; ncols];
+        for i in 0..ncols {
+            sorted_eigenvalues[i] = eig.eigenvalues[indices[i]];
+        }
+
+        let mut sorted_eigenvectors = DMatrix::zeros(ncols, ncols);
+        for i in 0..ncols {
+            sorted_eigenvectors
+                .column_mut(i)
+                .copy_from(&eig.eigenvectors.column(indices[i]));
+        }
 
         // convert results back to python types
         let eigenvalues = PyArray1::from_slice(py, &sorted_eigenvalues);
